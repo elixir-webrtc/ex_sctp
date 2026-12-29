@@ -44,31 +44,59 @@ defmodule ExSCTPTest do
 
     assert :ok = ExSCTP.close_stream(sctp1, @stream_id)
 
-    assert {:transmit, [msg]} = ExSCTP.poll(sctp1)
-
-    assert :ok = ExSCTP.handle_data(sctp2, msg)
-    assert {:transmit, msgs} = ExSCTP.poll(sctp2)
-
-    for msg <- msgs do
-      assert :ok = ExSCTP.handle_data(sctp1, msg)
-    end
-
-    assert {:transmit, msgs} = ExSCTP.poll(sctp1)
-
-    for msg <- msgs do
-      assert :ok = ExSCTP.handle_data(sctp2, msg)
-    end
-
-    assert {:transmit, [msg]} = ExSCTP.poll(sctp2)
-
-    assert :ok = ExSCTP.handle_data(sctp1, msg)
-    assert {:stream_closed, @stream_id} = ExSCTP.poll(sctp2)
+    # the stream is reset only after all of the sent data has been acknowledged,
+    # and the other peer might delay the acknowledgement until its timeout fires
+    assert :ok = wait_for_stream_closed(sctp2, sctp1, @stream_id)
   end
 
   defp connect(sctp1, sctp2) do
     assert :ok = ExSCTP.connect(sctp1)
     assert :ok = exchange(sctp1, sctp2)
     :ok
+  end
+
+  # `sctp` is the peer that is expected to receive the `:stream_closed` event
+  defp wait_for_stream_closed(sctp, other, id) do
+    case ExSCTP.poll(sctp) do
+      {:stream_closed, ^id} ->
+        :ok
+
+      {:transmit, msgs} ->
+        Enum.each(msgs, &ExSCTP.handle_data(other, &1))
+        wait_for_stream_closed(sctp, other, id)
+
+      {:timeout, ms} when ms != nil ->
+        Process.send_after(self(), :sctp_timeout, ms)
+        wait_for_stream_closed(sctp, other, id)
+
+      {:timeout, nil} ->
+        wait_for_stream_closed(sctp, other, id)
+
+      :none ->
+        case flush_transmits(other, sctp) do
+          :ok ->
+            wait_for_stream_closed(sctp, other, id)
+
+          :none ->
+            assert_receive :sctp_timeout, 1000
+            assert :ok = ExSCTP.handle_timeout(sctp)
+            wait_for_stream_closed(sctp, other, id)
+        end
+    end
+  end
+
+  defp flush_transmits(from, to, result \\ :none) do
+    case ExSCTP.poll(from) do
+      {:transmit, msgs} ->
+        Enum.each(msgs, &ExSCTP.handle_data(to, &1))
+        flush_transmits(from, to, :ok)
+
+      :none ->
+        result
+
+      _other ->
+        flush_transmits(from, to, result)
+    end
   end
 
   defp exchange(sctp1, sctp2, con1? \\ false, con2? \\ false)
