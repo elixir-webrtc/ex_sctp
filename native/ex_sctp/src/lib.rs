@@ -82,7 +82,7 @@ fn connect(resource: ResourceArc<SctpResource>) -> Atom {
     let mut state = resource.state.lock().expect("Unable to obtain the lock");
     let (handle, assoc) = state
         .endpoint
-        .connect(ClientConfig::default(), FAKE_ADDR)
+        .connect(Instant::now(), ClientConfig::default(), FAKE_ADDR)
         .expect("Unable to create an associacion");
 
     state.assoc = Some(assoc);
@@ -296,7 +296,8 @@ fn poll(env: Env, resource: ResourceArc<SctpResource>) -> Event {
             return Event::Connected;
         }
 
-        if let SctpEvent::AssociationLost { .. } = event {
+        // before sctp-proto 0.7, failed handshake was also reported as `AssociationLost`
+        if let SctpEvent::AssociationLost { .. } | SctpEvent::HandshakeFailed { .. } = event {
             // TODO: clean up state from assoc
             return Event::Disconnected;
         }
